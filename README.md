@@ -1,197 +1,131 @@
 # HearBridge Live
 
-An accessible, real-time voice-to-text transcription and multilingual translation web application built for the hearing-impaired community.
+HearBridge Live is a real-time voice-to-text transcription and multilingual translation web app designed for the hearing-impaired community. It combines live captions with an accessible interface that supports adjustable text, high-contrast themes, and multiple viewing layouts.
 
-HearBridge Live captures microphone audio directly in the browser using the **MediaRecorder API**, streams WebM/Opus chunks over **WebSockets** to a secure **Express.js** backend, transcribes speech in real time with **automatic spoken language detection** via **Deepgram (`nova-3`, `language: 'multi'`)**, and translates captions live into **Urdu, Hindi, Arabic, German, UK English, and USA English** via the **MyMemory Translation API**.
+## Live application
 
----
+- **Frontend:** [hearbridge-live.vercel.app](https://hearbridge-live.vercel.app)
+- **Backend API:** [hearbridge-live.onrender.com](https://hearbridge-live.onrender.com)
+- **Backend health:** [hearbridge-live.onrender.com/api/health](https://hearbridge-live.onrender.com/api/health)
 
-## Key Features
+## How it works
 
-- **Live Audio Capture (`MediaRecorder`)**: Captures `audio/webm;codecs=opus` from the user's microphone with echo cancellation, noise suppression, and a live visual sound-level meter so deaf and hard-of-hearing users can visually confirm microphone activity.
-- **Real-Time Speech-to-Text + Auto Language Detection (Deepgram)**: Streams audio chunks over `/ws/stream` to Deepgram Nova-3 with automatic punctuation, smart formatting, interim results, and multilingual auto-detection (`language: 'multi'`).
-- **Multilingual Live Translation (MyMemory)**: Translates both live interim captions (debounced) and finalized transcripts via the MyMemory Translation REST API (`ur`, `hi`, `ar`, `de`, `en-GB`, `en-US`), with LRU caching, automatic same-language short-circuiting, and on-demand history re-translation.
-- **Accessibility-First Display**:
-  - **Split-Screen** or **Stacked View** toggle (`Alt+L`)
-  - **Large, scalable typography** (`20px` – `56px`, default `30px`) with relaxed spacing toggle
-  - **4 High-Contrast Themes**: Crisp Daylight (default, dark ink on high-contrast light surface), Midnight High-Contrast, Amber on Black, Soft Slate
-  - **Automatic RTL layout** (`dir="rtl"`) for Urdu (`اردو`) and Arabic (`العربية`)
-  - **Screen-reader live regions** (`aria-live="polite"`), keyboard shortcuts (`Alt+M` mic toggle, `Alt+L` layout toggle, `Alt+C` clear), and one-click `.txt` transcript export.
-- **Secure Backend Architecture**: Your `DEEPGRAM_API_KEY` remains strictly on the Express.js backend via `backend/.env` and is never exposed to the browser.
-
----
-
-## Project Structure
+The browser captures microphone audio with the MediaRecorder API and sends it over a WebSocket to the backend. The backend streams audio to Deepgram for transcription, then translates captions before returning them to the frontend.
 
 ```text
-hearbridge-live/
-├── backend/
-│   ├── src/
-│   │   ├── config.js               # Environment & language configuration
-│   │   ├── index.js                # Express HTTP + WebSocket (/ws/stream) server
-│   │   ├── routes/api.js           # /api/health, /api/languages, /api/translate
-│   │   └── services/
-│   │       ├── speechStream.js     # Deepgram SDK v5 streaming handler
-│   │       └── translator.js       # MyMemory Translation API service + cache
-│   ├── test/
-│   │   ├── api.test.js             # Express API route tests
-│   │   └── translator.test.js      # Translator & Deepgram config tests
-│   ├── .env.example
-│   ├── Dockerfile
-│   └── package.json
-├── frontend/
-│   ├── src/
-│   │   ├── app/                    # Next.js App Router (layout, globals, main page)
-│   │   ├── components/             # AccessibilityPanel, TranscriptPanels
-│   │   ├── hooks/useLiveCaptioning.ts # MediaRecorder + WebSocket + Web Audio meter
-│   │   └── lib/                    # Language metadata, high-contrast themes, types
-│   ├── .env.example
-│   ├── Dockerfile
-│   └── package.json
-├── .agents/mcp_config.json         # Workspace reference template for GitHub MCP
-├── docker-compose.yml
-└── README.md
+Browser microphone
+  → Next.js frontend
+  → WebSocket (/ws/stream)
+  → Express backend
+  → Deepgram Nova-3
+  → MyMemory translation, with Google Translate fallback
+  → Live captions
 ```
 
----
+## Technology and services
 
-## Prerequisites
+| Area | Technology |
+| --- | --- |
+| Frontend | Next.js (React), Tailwind CSS — deployed on Vercel |
+| Backend | Node.js, Express, WebSocket (`ws`) — deployed on Render |
+| Speech-to-text | Deepgram API, Nova-3 model |
+| Translation | MyMemory API, with an automatic fallback to the unofficial Google Translate endpoint |
+| Keep-alive | [cron-job.org](https://cron-job.org/) pings the Render backend health endpoint every 14 minutes to help reduce idle sleep on the free tier |
 
-- **Node.js** >= 20
-- A **Deepgram API Key** ([deepgram.com](https://deepgram.com)) for real-time Nova-3 speech-to-text.
-- **MyMemory Translation API** requires **no API key** for standard usage (optional `MYMEMORY_EMAIL` in `backend/.env` increases daily character quota).
+The unofficial translation fallback is not the official Google Cloud Translation API and may have different availability or limits.
 
----
+## Accessibility features
 
-## Local Setup
+- Split-screen and stacked transcript views.
+- Adjustable font sizes and high-contrast themes.
+- Right-to-left layout support for Urdu and Arabic.
+- Keyboard shortcuts:
+  - `Alt+M` — toggle the microphone.
+  - `Alt+L` — switch transcript layout.
+  - `Alt+C` — clear transcripts.
 
-### 1. Configure Deepgram & Start the Express Backend
+## Run locally
+
+### Prerequisites
+
+- Node.js 20 or newer.
+- A Deepgram API key for speech-to-text.
+- A MyMemory email address is optional; configure it to use MyMemory's higher request allowance.
+
+### 1. Clone the repository
 
 ```bash
-cd backend
-npm install
+git clone https://github.com/codesbyahmad/hearbridge-live.git
+cd hearbridge-live
 ```
 
-Create `backend/.env` from `backend/.env.example`:
+### 2. Configure and run the backend
+
+Copy `backend/.env.example` to `backend/.env`, then set the values:
 
 ```env
+DEEPGRAM_API_KEY=your_deepgram_api_key
+MYMEMORY_EMAIL=your_email@example.com
 PORT=8080
 FRONTEND_ORIGIN=http://localhost:3000
-DEEPGRAM_API_KEY=your_deepgram_api_key_here
-MYMEMORY_EMAIL=
 DEFAULT_PRIMARY_LANGUAGE=en-US
 TRANSLATE_INTERIM_RESULTS=true
 ```
 
-Start the Express + WebSocket backend:
+Install dependencies and start the backend:
 
 ```bash
+cd backend
+npm install
 npm run dev
 ```
 
-Verify readiness at `http://localhost:8080/api/health`.
+The backend API is available at `http://localhost:8080`. Check `http://localhost:8080/api/health` to verify it is running.
 
-### 2. Configure & Start the Next.js Frontend
+### 3. Configure and run the frontend
 
-In a second terminal:
-
-```bash
-cd frontend
-npm install
-```
-
-Review `frontend/.env.local`:
+In another terminal, copy `frontend/.env.example` to `frontend/.env.local`. Set the local backend URLs:
 
 ```env
 NEXT_PUBLIC_BACKEND_URL=http://localhost:8080
 NEXT_PUBLIC_WS_URL=ws://localhost:8080/ws/stream
 ```
 
-Start the frontend:
-
-```bash
-npm run dev
-```
-
-Open `http://localhost:3000`, allow microphone access when prompted, choose your target language, and press **Start Live Captions**.
-
-### 3. Run Backend Tests & Frontend Production Check
-
-```bash
-# Backend unit & API route tests
-cd backend && npm test
-
-# Frontend TypeScript & production build check
-cd frontend && npx tsc --noEmit && npm run build
-```
-
----
-
-## GitHub MCP Server Setup
-
-The GitHub MCP server configuration lives in your global Antigravity config (`~/.gemini/config/mcp_config.json`, i.e., `C:\Users\Dell\.gemini\config\mcp_config.json` on Windows), with a sanitized template in `.agents/mcp_config.json`:
-
-```json
-{
-  "mcpServers": {
-    "github": {
-      "serverUrl": "https://api.githubcopilot.com/mcp/",
-      "headers": {
-        "Authorization": "Bearer YOUR_GITHUB_PERSONAL_ACCESS_TOKEN"
-      }
-    }
-  }
-}
-```
-
-Refresh MCP servers in Antigravity (**Additional Options (`...`) → MCP Servers → Manage MCP Servers**) after updating `mcp_config.json`.
-
----
-
-## Deployment
-
-> **Architecture Note:** Because real-time audio streaming uses a persistent bidirectional **WebSocket** (`/ws/stream`), deploy the **Express.js backend** to **Google Cloud Run** (or Render/Railway/Fly.io), and deploy the **Next.js frontend** to either **Vercel** or **Google Cloud Run**.
-
-### Option A: Deploy Backend to Google Cloud Run
-
-```bash
-cd backend
-
-gcloud run deploy hearbridge-backend \
-  --source . \
-  --region us-central1 \
-  --allow-unauthenticated \
-  --timeout 3600 \
-  --set-env-vars "FRONTEND_ORIGIN=https://your-frontend-domain.vercel.app,DEEPGRAM_API_KEY=your_deepgram_api_key_here"
-```
-
-*(For production on Cloud Run, prefer storing `DEEPGRAM_API_KEY` in Google Secret Manager and mounting it via `--set-secrets`.)*
-
-### Option B: Deploy Frontend to Vercel
-
-1. Import the repository in **Vercel** and set the **Root Directory** to `frontend`.
-2. Add Environment Variables in Vercel:
-   - `NEXT_PUBLIC_BACKEND_URL=https://hearbridge-backend-xxxx.run.app`
-   - `NEXT_PUBLIC_WS_URL=wss://hearbridge-backend-xxxx.run.app/ws/stream`
-3. Deploy, then update `FRONTEND_ORIGIN` on the backend to match your Vercel URL.
-
-### Option C: Deploy Frontend to Google Cloud Run (Docker)
+Install dependencies and start Next.js:
 
 ```bash
 cd frontend
-
-gcloud builds submit --tag gcr.io/YOUR_PROJECT_ID/hearbridge-frontend \
-  --build-arg NEXT_PUBLIC_BACKEND_URL=https://hearbridge-backend-xxxx.run.app \
-  --build-arg NEXT_PUBLIC_WS_URL=wss://hearbridge-backend-xxxx.run.app/ws/stream
-
-gcloud run deploy hearbridge-frontend \
-  --image gcr.io/YOUR_PROJECT_ID/hearbridge-frontend \
-  --region us-central1 \
-  --allow-unauthenticated
+npm install
+npm run dev
 ```
 
-### Option D: Local Full-Stack Docker Compose
+Open [http://localhost:3000](http://localhost:3000), allow microphone access, choose a target language, and start live captions.
 
-```bash
-docker compose up --build
+Keep credentials in `backend/.env`; never put `DEEPGRAM_API_KEY` in a `NEXT_PUBLIC_` variable or commit local environment files.
+
+## Deployment
+
+### Frontend — Vercel
+
+The Next.js frontend is deployed on Vercel. Set these environment variables in the Vercel project settings:
+
+```env
+NEXT_PUBLIC_BACKEND_URL=https://hearbridge-live.onrender.com
+NEXT_PUBLIC_WS_URL=wss://hearbridge-live.onrender.com/ws/stream
 ```
+
+### Backend — Render
+
+The Express and WebSocket backend is deployed on Render. Configure these backend environment variables in Render:
+
+```env
+DEEPGRAM_API_KEY=your_deepgram_api_key
+MYMEMORY_EMAIL=your_email@example.com
+FRONTEND_ORIGIN=https://hearbridge-live.vercel.app
+```
+
+Render provides the `PORT` value to the service. The WebSocket endpoint is `/ws/stream`; use `wss://` for production connections.
+
+### Keep-alive ping
+
+The cron-job.org job is configured to request `https://hearbridge-live.onrender.com/api/health` every 14 minutes. This is intended to reduce idle sleep on Render's free tier; hosting-provider behavior and free-tier limits may change.
