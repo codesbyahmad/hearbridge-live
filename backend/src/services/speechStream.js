@@ -7,7 +7,6 @@ const INTERIM_TRANSLATE_DEBOUNCE_MS = 450;
 
 /**
  * Normalizes Deepgram language configuration from client start payload.
- * Uses 'multi' by default for automatic multilingual spoken language detection.
  */
 function buildDeepgramConnectOptions(startConfig = {}) {
   const requestedPrimary =
@@ -15,7 +14,6 @@ function buildDeepgramConnectOptions(startConfig = {}) {
       ? startConfig.primaryLanguage.trim()
       : 'multi';
 
-  // Nova-3 supports language: 'multi' for automatic multilingual detection
   const useMulti = requestedPrimary === 'multi' || startConfig.autoDetect !== false;
 
   return {
@@ -27,90 +25,114 @@ function buildDeepgramConnectOptions(startConfig = {}) {
   };
 }
 
-async function createSpeechStream({ apiKey, connectOptions, onTranscript, onOpen, onError, onClose }) {
-  const deepgram = new DeepgramClient({ apiKey });
-  const connection = await deepgram.listen.v1.connect(connectOptions);
+/**
+ * Creates and opens a Deepgram v5 live transcription connection.
+ */
+async function createSpeechStream({
+  apiKey,
+  connectOptions,
+  onTranscript,
+  onOpen,
+  onError,
+  onClose,
+  deepgramClient = null,
+  logger = console,
+}) {
+  const deepgram = deepgramClient || new DeepgramClient({ apiKey });
+  // The SDK handles the Authorization header internally
+  const connection = await deepgram.listen.v1.connect({
+    ...connectOptions,
+    Authorization: `Token ${apiKey}`,
+  });
 
-  let isOpen = false;
-  let pendingChunks = [];
+  let isReady = false;
 
   connection.on('open', () => {
-    isOpen = true;
-    while (pendingChunks.length > 0) {
-      const chunk = pendingChunks.shift();
-      try {
-        connection.sendMedia(chunk);
-      } catch (err) {
-        if (onError) onError(err);
-      }
-    }
+    isReady = true;
+    logger.log('[speechStream] Deepgram WebSocket connection opened.');
     if (onOpen) onOpen();
   });
 
-  connection.on('message', (data) => {
-    if (!data || data.type !== 'Results') return;
-    const alt = data.channel?.alternatives?.[0];
-    const transcript = alt?.transcript;
-    if (!transcript) return;
+  connection.on('message', (rawData) => {
+    logger.log('[speechStream] Deepgram message received.');
+    try {
+      // In v5, the raw message sometimes comes as a Buffer or String that needs parsing
+      const data = typeof rawData === 'string'
+        ? JSON.parse(rawData)
+        : Buffer.isBuffer(rawData)
+          ? JSON.parse(rawData.toString())
+          : rawData;
 
-    const isFinal = Boolean(data.is_final);
-    const detectedLanguage =
-      alt.languages?.[0] ||
-      alt.words?.[0]?.language ||
-      '';
-    const confidence = typeof alt.confidence === 'number' ? alt.confidence : null;
+      logger.log('[speechStream] Deepgram message type:', data?.type);
+      if (data.type !== 'Results') return;
 
-    if (onTranscript) {
-      onTranscript({
-        transcript,
+      const alt = data.channel?.alternatives?.[0];
+      if (!alt) return;
+
+      const transcript = alt.transcript;
+      if (!transcript) return;
+
+      const isFinal = Boolean(data.is_final);
+      logger.log('[speechStream] Deepgram transcript received:', {
         isFinal,
-        detectedLanguage,
-        confidence,
+        transcriptLength: transcript.length,
       });
+      const detectedLanguage = alt.languages?.[0] || alt.words?.[0]?.language || '';
+      const confidence = typeof alt.confidence === 'number' ? alt.confidence : null;
+
+      if (onTranscript) {
+        onTranscript({
+          transcript,
+          isFinal,
+          detectedLanguage,
+          confidence,
+        });
+      }
+    } catch (err) {
+      logger.error('[speechStream] Error parsing Deepgram message:', err);
     }
   });
 
   connection.on('error', (error) => {
+    logger.error('[speechStream] Deepgram WebSocket error:', error?.message || error);
     if (onError) onError(error);
   });
 
   connection.on('close', () => {
-    isOpen = false;
-    pendingChunks = [];
+    isReady = false;
+    logger.log('[speechStream] Deepgram WebSocket connection closed.');
     if (onClose) onClose();
   });
 
+  // Wait for the connection to be fully open before returning
+  connection.connect();
+  await connection.waitForOpen();
+  isReady = true;
+
   return {
     sendAudio: (audioBuffer) => {
-      if (isOpen && connection.readyState === 1) {
-        connection.sendMedia(audioBuffer);
-      } else {
-        // Buffer initial WebM/Opus header + audio frames until Deepgram socket opens
-        if (pendingChunks.length < 100) {
-          pendingChunks.push(audioBuffer);
-        }
-      }
+      if (!isReady || connection.readyState !== 1) return;
+      const rawBuffer = Buffer.isBuffer(audioBuffer) ? audioBuffer : Buffer.from(audioBuffer);
+      connection.sendMedia(rawBuffer);
     },
     close: () => {
-      pendingChunks = [];
+      isReady = false;
       try {
         if (connection.readyState === 1) {
           connection.sendCloseStream({ type: 'CloseStream' });
         }
-      } catch {
-        // ignore close stream error
-      }
+      } catch { /* ignore */ }
       try {
         connection.close();
-      } catch {
-        // ignore close error
-      }
+      } catch { /* ignore */ }
     },
   };
 }
 
 function attachSpeechStreamHandler(ws, translator, logger = console) {
   let speechSession = null;
+  let isStarting = false;
+  let pendingAudioQueue = [];
   let interimTranslateTimer = null;
   let currentTargetLanguage = 'en-US';
   let activeSegmentId = crypto.randomUUID();
@@ -124,6 +146,8 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
   }
 
   function cleanupStream() {
+    isStarting = false;
+    pendingAudioQueue = [];
     if (interimTranslateTimer) {
       clearTimeout(interimTranslateTimer);
       interimTranslateTimer = null;
@@ -152,19 +176,13 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
     }
 
     const connectOptions = buildDeepgramConnectOptions(startConfig);
+    isStarting = true;
 
     try {
-      speechSession = await createSpeechStream({
+      const session = await createSpeechStream({
         apiKey: config.deepgramApiKey,
         connectOptions,
-        onOpen: () => {
-          sendJson({
-            type: 'status',
-            status: 'listening',
-            language: connectOptions.language,
-            targetLanguage: currentTargetLanguage,
-          });
-        },
+        logger,
         onError: (err) => {
           logger.error('[speechStream] Deepgram error:', err?.message || err);
           cleanupStream();
@@ -236,9 +254,7 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
             });
 
             if (config.translateInterimResults) {
-              if (interimTranslateTimer) {
-                clearTimeout(interimTranslateTimer);
-              }
+              if (interimTranslateTimer) clearTimeout(interimTranslateTimer);
               interimTranslateTimer = setTimeout(async () => {
                 if (seq !== lastInterimSeq || isClosing) return;
                 try {
@@ -256,16 +272,26 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
                     targetLanguage: currentTargetLanguage,
                     sameLanguage: translation.sameLanguage,
                   });
-                } catch {
-                  // Interim translation errors are non-fatal
-                }
+                } catch { /* non-fatal */ }
               }, INTERIM_TRANSLATE_DEBOUNCE_MS);
             }
           }
         },
       });
 
-      // Notify frontend immediately that socket pipeline is active while Deepgram finishes handshake
+      if (isClosing || !isStarting) {
+        session.close();
+        return;
+      }
+
+      isStarting = false;
+      speechSession = session;
+
+      while (pendingAudioQueue.length > 0) {
+        const queuedBuffer = pendingAudioQueue.shift();
+        speechSession.sendAudio(queuedBuffer);
+      }
+
       sendJson({
         type: 'status',
         status: 'listening',
@@ -273,6 +299,8 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
         targetLanguage: currentTargetLanguage,
       });
     } catch (err) {
+      isStarting = false;
+      pendingAudioQueue = [];
       logger.error('[speechStream] Failed to start Deepgram stream:', err?.message || err);
       sendJson({
         type: 'error',
@@ -284,8 +312,11 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
 
   ws.on('message', (data, isBinary) => {
     if (isBinary) {
+      const audioBuffer = Buffer.isBuffer(data) ? data : Buffer.from(data);
       if (speechSession) {
-        speechSession.sendAudio(data);
+        speechSession.sendAudio(audioBuffer);
+      } else if (isStarting && pendingAudioQueue.length < 100) {
+        pendingAudioQueue.push(audioBuffer);
       }
       return;
     }
@@ -294,11 +325,7 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
     try {
       msg = JSON.parse(data.toString());
     } catch {
-      sendJson({
-        type: 'error',
-        code: 'INVALID_MESSAGE',
-        message: 'Control messages must be valid JSON.',
-      });
+      sendJson({ type: 'error', code: 'INVALID_MESSAGE', message: 'Control messages must be valid JSON.' });
       return;
     }
 
@@ -324,11 +351,7 @@ function attachSpeechStreamHandler(ws, translator, logger = console) {
         sendJson({ type: 'pong', timestamp: Date.now() });
         break;
       default:
-        sendJson({
-          type: 'error',
-          code: 'UNKNOWN_MESSAGE_TYPE',
-          message: `Unknown control message type: ${msg.type}`,
-        });
+        sendJson({ type: 'error', code: 'UNKNOWN_MESSAGE_TYPE', message: `Unknown message type: ${msg.type}` });
     }
   });
 

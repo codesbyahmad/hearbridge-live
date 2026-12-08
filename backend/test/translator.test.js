@@ -6,7 +6,10 @@ const {
   isSameLanguage,
   isSupportedTargetLanguage,
 } = require('../src/services/translator');
-const { buildDeepgramConnectOptions } = require('../src/services/speechStream');
+const {
+  buildDeepgramConnectOptions,
+  createSpeechStream,
+} = require('../src/services/speechStream');
 
 test('normalizeLanguageCode normalizes BCP-47 tags', () => {
   assert.equal(normalizeLanguageCode('en-US'), 'en');
@@ -88,4 +91,67 @@ test('buildDeepgramConnectOptions enables Nova-3 multi-language detection', () =
   assert.equal(opts.model, 'nova-3');
   assert.equal(opts.language, 'multi');
   assert.equal(opts.interim_results, true);
+  assert.equal(opts.encoding, undefined);
+  assert.equal(opts.sample_rate, undefined);
+});
+
+test('createSpeechStream calls connect(), waitForOpen(), then sendMedia() with raw Buffer', async () => {
+  const calls = [];
+  let opened = false;
+  const listeners = {};
+
+  const mockConnection = {
+    get readyState() {
+      return opened ? 1 : 0;
+    },
+    on(event, fn) {
+      listeners[event] = fn;
+    },
+    connect() {
+      calls.push('connect');
+    },
+    async waitForOpen() {
+      calls.push('waitForOpen');
+      opened = true;
+      if (listeners.open) listeners.open();
+    },
+    sendMedia(buf) {
+      calls.push(['sendMedia', Buffer.isBuffer(buf), buf.toString('hex')]);
+    },
+    sendCloseStream() {
+      calls.push('sendCloseStream');
+    },
+    close() {
+      calls.push('close');
+    },
+  };
+
+  const mockDeepgram = {
+    listen: {
+      v1: {
+        async connect(opts) {
+          calls.push(['v1.connect', opts.Authorization, opts.model, opts.language]);
+          return mockConnection;
+        },
+      },
+    },
+  };
+
+  const session = await createSpeechStream({
+    apiKey: 'dg_test_key',
+    connectOptions: buildDeepgramConnectOptions({ primaryLanguage: 'multi' }),
+    deepgramClient: mockDeepgram,
+    logger: { log() {}, error() {} },
+  });
+
+  const sampleChunk = Buffer.from([0x1a, 0x45, 0xdf, 0xa3]);
+  session.sendAudio(sampleChunk);
+  session.close();
+
+  assert.deepEqual(calls[0], ['v1.connect', 'Token dg_test_key', 'nova-3', 'multi']);
+  assert.equal(calls[1], 'connect');
+  assert.equal(calls[2], 'waitForOpen');
+  assert.deepEqual(calls[3], ['sendMedia', true, '1a45dfa3']);
+  assert.equal(calls[4], 'sendCloseStream');
+  assert.equal(calls[5], 'close');
 });

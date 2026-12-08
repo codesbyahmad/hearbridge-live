@@ -267,13 +267,20 @@ export function useLiveCaptioning({
       };
 
       ws.onmessage = (event) => {
+        console.log('[useLiveCaptioning] WebSocket message received:', {
+          dataType: typeof event.data,
+          dataLength: typeof event.data === 'string' ? event.data.length : undefined,
+        });
         if (typeof event.data !== 'string') return;
         let msg;
         try {
           msg = JSON.parse(event.data);
         } catch {
+          console.error('[useLiveCaptioning] Failed to parse WebSocket message.');
           return;
         }
+
+        console.log('[useLiveCaptioning] Parsed WebSocket message type:', msg.type);
 
         if (msg.type === 'status') {
           if (msg.status === 'listening') {
@@ -285,6 +292,10 @@ export function useLiveCaptioning({
             startMediaRecorderOnStream(mediaStreamRef.current, ws);
           }
         } else if (msg.type === 'transcript') {
+          console.log('[useLiveCaptioning] Transcript received:', {
+            isFinal: Boolean(msg.isFinal),
+            transcriptLength: typeof msg.transcript === 'string' ? msg.transcript.length : 0,
+          });
           if (msg.isFinal) {
             setInterim(null);
             setSegments((prev) => [
