@@ -125,7 +125,61 @@ test('translator falls back to Google Translate when MyMemory returns 429', asyn
   assert.equal(typeof translateText, 'function');
 });
 
-test('translator reports an error if both translation providers fail', async () => {
+test('translator sends a browser User-Agent to Google Translate', async () => {
+  const requests = [];
+  const translator = createTranslator({
+    logger: { error() {} },
+    fetchFn: async (url, options) => {
+      requests.push({ url, options });
+      if (requests.length === 1) return { ok: false, status: 429 };
+      return {
+        ok: true,
+        async json() {
+          return [[['ہیلو', 'Hello', null, null]], null, 'en'];
+        },
+      };
+    },
+  });
+
+  await translator.translateText({ text: 'Hello', targetLanguage: 'ur' });
+
+  assert.equal(
+    requests[1].options.headers['User-Agent'],
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64)'
+  );
+});
+
+test('translator tries LibreTranslate after Google fails', async () => {
+  const requests = [];
+  const translator = createTranslator({
+    logger: { error() {} },
+    fetchFn: async (url, options) => {
+      requests.push({ url, options });
+      if (requests.length < 3) return { ok: false, status: 503 };
+      return {
+        ok: true,
+        async json() {
+          return { translatedText: 'ہیلو' };
+        },
+      };
+    },
+  });
+
+  const result = await translator.translateText({ text: 'Hello', targetLanguage: 'ur' });
+
+  assert.equal(requests.length, 3);
+  assert.equal(requests[2].url, 'https://libretranslate.com/translate');
+  assert.equal(requests[2].options.method, 'POST');
+  assert.deepEqual(JSON.parse(requests[2].options.body), {
+    q: 'Hello',
+    source: 'en',
+    target: 'ur',
+    format: 'text',
+  });
+  assert.equal(result.translatedText, 'ہیلو');
+});
+
+test('translator returns the original text if every translation provider fails', async () => {
   let callCount = 0;
   const translator = createTranslator({
     logger: { error() {} },
@@ -138,11 +192,12 @@ test('translator reports an error if both translation providers fail', async () 
     },
   });
 
-  await assert.rejects(
-    translator.translateText({ text: 'Hello', targetLanguage: 'ur' }),
-    /Translation failed with MyMemory .*Google Translate/
-  );
-  assert.equal(callCount, 2);
+  const result = await translator.translateText({ text: 'Hello', targetLanguage: 'ur' });
+
+  assert.equal(callCount, 3);
+  assert.equal(result.translatedText, 'Hello');
+  assert.equal(result.sameLanguage, false);
+  assert.equal('translationError' in result, false);
 });
 
 test('buildDeepgramConnectOptions enables Nova-3 multi-language detection', () => {
