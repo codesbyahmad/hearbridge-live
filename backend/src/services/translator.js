@@ -2,6 +2,7 @@ const config = require('../config');
 
 const MAX_CACHE_ENTRIES = 500;
 const MYMEMORY_ENDPOINT = 'https://api.mymemory.translated.net/get';
+const GOOGLE_TRANSLATE_ENDPOINT = 'https://translate.googleapis.com/translate_a/single';
 const MAX_CHUNK_CHARS = 450;
 
 /**
@@ -53,7 +54,11 @@ function splitTextForMyMemory(text, maxChars = MAX_CHUNK_CHARS) {
   return chunks;
 }
 
-function createTranslator({ fetchFn = global.fetch, logger = console } = {}) {
+function createTranslator({
+  fetchFn = global.fetch,
+  logger = console,
+  myMemoryEmail = config.myMemoryEmail,
+} = {}) {
   const cache = new Map();
 
   function setCache(key, value) {
@@ -64,13 +69,13 @@ function createTranslator({ fetchFn = global.fetch, logger = console } = {}) {
     cache.set(key, value);
   }
 
-  async function translateChunk(chunk, sourceCode, targetCode) {
+  async function translateWithMyMemory(chunk, sourceCode, targetCode) {
     const params = new URLSearchParams({
       q: chunk,
       langpair: `${sourceCode}|${targetCode}`,
     });
-    if (config.myMemoryEmail) {
-      params.set('de', config.myMemoryEmail);
+    if (myMemoryEmail) {
+      params.set('de', myMemoryEmail);
     }
 
     const res = await fetchFn(`${MYMEMORY_ENDPOINT}?${params.toString()}`);
@@ -79,12 +84,69 @@ function createTranslator({ fetchFn = global.fetch, logger = console } = {}) {
     }
     const data = await res.json();
 
-    if (data?.responseStatus && Number(data.responseStatus) !== 200) {
+    if (
+      data?.responseStatus !== undefined &&
+      Number(data.responseStatus) !== 200
+    ) {
       throw new Error(data.responseDetails || `MyMemory error status ${data.responseStatus}`);
     }
 
     const translated = data?.responseData?.translatedText;
-    return typeof translated === 'string' && translated.length > 0 ? translated : chunk;
+    if (typeof translated !== 'string' || !translated.trim()) {
+      throw new Error('MyMemory returned an empty translation.');
+    }
+
+    return translated;
+  }
+
+  async function translateWithGoogle(chunk, targetCode) {
+    const params = new URLSearchParams({
+      client: 'gtx',
+      sl: 'auto',
+      tl: targetCode,
+      dt: 't',
+      q: chunk,
+    });
+    const res = await fetchFn(`${GOOGLE_TRANSLATE_ENDPOINT}?${params.toString()}`);
+    if (!res.ok) {
+      throw new Error(`Google Translate HTTP error: ${res.status}`);
+    }
+
+    const data = await res.json();
+    const translated = Array.isArray(data?.[0])
+      ? data[0].map((item) => item?.[0] || '').join('')
+      : '';
+    if (!translated) {
+      throw new Error('Google Translate returned an empty translation.');
+    }
+
+    return translated;
+  }
+
+  async function translateChunk(chunk, sourceCode, targetCode) {
+    try {
+      return {
+        translatedText: await translateWithMyMemory(chunk, sourceCode, targetCode),
+        usedGoogleFallback: false,
+      };
+    } catch (myMemoryError) {
+      logger.error(
+        '[translator] MyMemory failed; falling back to Google Translate:',
+        myMemoryError.message
+      );
+
+      try {
+        return {
+          translatedText: await translateWithGoogle(chunk, targetCode),
+          usedGoogleFallback: true,
+        };
+      } catch (googleError) {
+        logger.error('[translator] Google Translate fallback failed:', googleError.message);
+        throw new Error(
+          `Translation failed with MyMemory (${myMemoryError.message}) and Google Translate (${googleError.message}).`
+        );
+      }
+    }
   }
 
   async function translateText({ text, targetLanguage, sourceLanguage = '' }) {
@@ -92,9 +154,8 @@ function createTranslator({ fetchFn = global.fetch, logger = console } = {}) {
     if (!trimmed) {
       return {
         translatedText: '',
-        detectedSourceLanguage: sourceLanguage || '',
-        targetLanguage,
         sameLanguage: false,
+        detectedSourceLanguage: sourceLanguage || '',
       };
     }
 
@@ -105,13 +166,13 @@ function createTranslator({ fetchFn = global.fetch, logger = console } = {}) {
     if (sourceLanguage && isSameLanguage(sourceLanguage, targetLanguage)) {
       return {
         translatedText: trimmed,
-        detectedSourceLanguage: sourceLanguage,
-        targetLanguage,
         sameLanguage: true,
+        detectedSourceLanguage: sourceLanguage,
       };
     }
 
     const sourceCode = resolveMyMemorySourceCode(sourceLanguage, targetLanguage);
+    const targetCode = normalizeLanguageCode(targetLanguage);
     const cacheKey = `${sourceCode}::${targetLanguage}::${trimmed}`;
     if (cache.has(cacheKey)) {
       return cache.get(cacheKey);
@@ -120,21 +181,23 @@ function createTranslator({ fetchFn = global.fetch, logger = console } = {}) {
     try {
       const chunks = splitTextForMyMemory(trimmed);
       const translatedChunks = [];
+      let usedGoogleFallback = false;
       for (const chunk of chunks) {
-        translatedChunks.push(await translateChunk(chunk, sourceCode, targetLanguage));
+        const translation = await translateChunk(chunk, sourceCode, targetCode);
+        translatedChunks.push(translation.translatedText);
+        usedGoogleFallback = usedGoogleFallback || translation.usedGoogleFallback;
       }
 
       const result = {
         translatedText: translatedChunks.join(' '),
-        detectedSourceLanguage: sourceLanguage || sourceCode,
-        targetLanguage,
         sameLanguage: false,
+        detectedSourceLanguage: sourceLanguage || (usedGoogleFallback ? 'auto' : sourceCode),
       };
 
       setCache(cacheKey, result);
       return result;
     } catch (error) {
-      logger.error('[translator] MyMemory translation error:', error.message);
+      logger.error('[translator] Translation failed:', error.message);
       throw error;
     }
   }
@@ -145,7 +208,10 @@ function createTranslator({ fetchFn = global.fetch, logger = console } = {}) {
   };
 }
 
+const defaultTranslator = createTranslator();
+
 module.exports = {
+  translateText: defaultTranslator.translateText,
   createTranslator,
   normalizeLanguageCode,
   isSameLanguage,
