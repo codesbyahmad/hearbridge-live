@@ -1,0 +1,24 @@
+{
+  "name": "hearbridge-backend",
+  "version": "1.0.0",
+  "description": "Express.js + WebSocket streaming backend for real-time Google Cloud Speech-to-Text and Translation.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@deepgram/sdk": "^5.21.0",
+    "@google-cloud/speech": "^6.7.1",
+    "@google-cloud/translate": "^8.5.1",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^4.21.2",
+    "helmet": "^8.0.0",
+    "ws": "^8.18.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
